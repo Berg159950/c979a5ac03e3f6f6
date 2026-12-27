@@ -543,8 +543,15 @@ jobs:
         run: |
           cd "$BUN_SRC"
           export RUSTFLAGS="-C target-feature=-popcnt,-avx,-avx2"
+          # Windows checkout turns aot/Sources.txt into CRLF (no eol rule in
+          # .gitattributes); bun's AOT list check compares raw text and wants LF.
+          JSC_AOT="vendor/WebKit/Source/JavaScriptCore/aot"
+          [ -f "$JSC_AOT/Sources.txt" ] && sed -i 's/\r$//' "$JSC_AOT/Sources.txt"
+          [ -f "$JSC_AOT/AOT.cmake" ] && sed -i 's/\r$//' "$JSC_AOT/AOT.cmake"
           # bun 1.5.0 AOT source-list check can be stale for this tree on windows
           bun scripts/build/aot-source-lists.ts 2>/dev/null || true
+          [ -f "$JSC_AOT/Sources.txt" ] && sed -i 's/\r$//' "$JSC_AOT/Sources.txt"
+          [ -f "$JSC_AOT/AOT.cmake" ] && sed -i 's/\r$//' "$JSC_AOT/AOT.cmake"
           bun run build:release --webkit=local --cacheDir="$RUNNER_TEMP/bun-cache" 2>&1
 
       - name: Save Bun build cache
