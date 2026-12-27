@@ -293,8 +293,13 @@ jobs:
           # stub and first-wins keeps the intended Generic-loop fallback.
           # Scoped to WebKit-cmake exe targets only: bun.exe links via
           # its own ninja rules and is unaffected.
-          perl -0pi -e 's/(args\.CMAKE_MSVC_RUNTIME_LIBRARY = cfg\.debug \? "MultiThreadedDebug" : "MultiThreaded";)/$1\n      args.CMAKE_EXE_LINKER_FLAGS = "\/FORCE:MULTIPLE";/' scripts/build/deps/webkit.ts
-          grep -q 'CMAKE_EXE_LINKER_FLAGS' scripts/build/deps/webkit.ts || { echo "ERROR: webkit link-flags patch failed"; exit 1; }
+          # Stale for bun 1.5.0+ (webkit build system changed); skip if pattern missing.
+          if grep -q 'CMAKE_MSVC_RUNTIME_LIBRARY' scripts/build/deps/webkit.ts 2>/dev/null; then
+            perl -0pi -e 's/(args\.CMAKE_MSVC_RUNTIME_LIBRARY = cfg\.debug \? "MultiThreadedDebug" : "MultiThreaded";)/$1\n      args.CMAKE_EXE_LINKER_FLAGS = "\/FORCE:MULTIPLE";/' scripts/build/deps/webkit.ts
+            grep -q 'CMAKE_EXE_LINKER_FLAGS' scripts/build/deps/webkit.ts || { echo "ERROR: webkit link-flags patch failed"; exit 1; }
+          else
+            echo "WARN: CMAKE_MSVC_RUNTIME_LIBRARY pattern not found in webkit.ts, skipping (expected for bun 1.5.0+)"
+          fi
           bun -e "const t = new Bun.Transpiler({loader:'ts'}); const src = await Bun.file('scripts/build/deps/webkit.ts').text(); t.transformSync(src); console.log('webkit.ts parses OK')"
 
       - name: Clone WebKit (required for --webkit=local)
