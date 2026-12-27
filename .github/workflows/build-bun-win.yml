@@ -185,6 +185,7 @@ jobs:
       - name: Clone Bun
         if: steps.restore.outputs.found_artifact != 'true'
         run: |
+          git config --global core.autocrlf false
           SRC="$RUNNER_TEMP/bun-src"
           clone_fresh() {
             rm -rf "$SRC"
@@ -214,7 +215,8 @@ jobs:
               [ $i -lt 3 ] && sleep 10
             done
           fi
-          git checkout FETCH_HEAD
+          git config core.autocrlf false
+          git checkout -f FETCH_HEAD
           rm -rf "$SRC/build" "$SRC/dist"
           echo "BUN_SRC=$SRC" >> $GITHUB_ENV
 
@@ -325,13 +327,16 @@ jobs:
           # runner git defaults core.longpaths=false, so file creation
           # fails with "Filename too long" and checkout exits 1.
           git config core.longpaths true
+          git config core.autocrlf false
           # The source cache may hold a tree from a different WebKit pin;
           # renamed/removed upstream files then linger as untracked leftovers
           # and block the checkout ("would be removed by checkout"). Retry
           # with a clean tree only in that case: when the pin is unchanged
           # the plain checkout succeeds and cached WebKit build outputs
           # (untracked, under vendor/) are preserved for reuse.
-          if ! git checkout FETCH_HEAD; then
+          # -f rewrites tracked files from the index so a cached CRLF tree
+          # becomes LF (bun's AOT generators parse .cmake/.txt with LF-only regexes).
+          if ! git checkout -f FETCH_HEAD; then
             echo "checkout blocked by stale cached tree, cleaning untracked files and retrying"
             git clean -fd
             git checkout -f FETCH_HEAD
