@@ -254,7 +254,7 @@ jobs:
             perl -pi -e 's/"-mno-popcnt"/"-mno-popcnt", "-DHWY_DISABLED_TARGETS=3032"/' scripts/build/flags.ts
           fi
           # highway kernels in src/ may override HWY_DISABLED_TARGETS (e.g. highway_zstd.cpp keeps AVX3_DL on)
-          grep -rl "HWY_DISABLED_TARGETS" src/ 2>/dev/null | while read f; do
+          grep -rl "HWY_DISABLED_TARGETS" src/ 2>/dev/null || true) | while read -r f; do
             sed -i 's/(HWY_SSE4 | HWY_AVX2 | HWY_AVX3 | (HWY_AVX3_DL - 1))/(HWY_SSE4 | HWY_AVX2 | HWY_AVX3 | HWY_AVX3_DL | HWY_AVX3_ZEN4 | HWY_AVX3_SPR | HWY_AVX10_2)/g' "$f"
             echo "patched HWY_DISABLED_TARGETS in $f"
           done
@@ -350,12 +350,12 @@ jobs:
         run: |
           cd "$BUN_SRC"
           # Replace explicit POPCNT intrinsics with generic builtin (compiler uses software with -mno-popcnt)
-          grep -rl "__builtin_ia32_popcnt" . --include="*.c" --include="*.cc" --include="*.cpp" --include="*.h" --include="*.zig" --include="*.rs" 2>/dev/null | while read f; do
+          { grep -rl "__builtin_ia32_popcnt" . --include="*.c" --include="*.cc" --include="*.cpp" --include="*.h" --include="*.zig" --include="*.rs" 2>/dev/null || true; } | while read -r f; do
             sed -i 's/__builtin_ia32_popcnt/__builtin_popcountll/g' "$f"
             echo "Patched __builtin_ia32_popcnt in $f"
           done
           # Replace inline assembly POPCNT with ud2 (covers popcnt/popcntq/popcntl/popcntw)
-          grep -rlE 'asm[[:space:]]*\((.*)"popcnt' . --include="*.c" --include="*.cc" --include="*.cpp" --include="*.h" --include="*.S" --include="*.s" --include="*.zig" --include="*.rs" 2>/dev/null | while read f; do
+          { grep -rlE 'asm[[:space:]]*\((.*)"popcnt' . --include="*.c" --include="*.cc" --include="*.cpp" --include="*.h" --include="*.S" --include="*.s" --include="*.zig" --include="*.rs" 2>/dev/null || true; } | while read -r f; do
             sed -i -E 's/asm([[:space:]]*\([[:space:]]*")popcnt[qlwbd]?/asm\1ud2/g' "$f"
             echo "Patched inline asm popcnt in $f"
           done
@@ -367,7 +367,7 @@ jobs:
             echo "Patched AOT countBits in $aot_asm"
           fi
           # Patch standalone assembly files with popcnt mnemonic (including vpopcntq/d)
-          grep -rlE '\b(v?popcnt[qlwbd]?)\b' . --include="*.S" --include="*.s" --include="*.asm" 2>/dev/null | while read f; do
+          { grep -rlE '\b(v?popcnt[qlwbd]?)\b' . --include="*.S" --include="*.s" --include="*.asm" 2>/dev/null || true; } | while read -r f; do
             sed -i -E 's/\bv?popcnt[qlwbd]?\b/ud2/g' "$f"
             echo "Patched standalone asm popcnt in $f"
           done
