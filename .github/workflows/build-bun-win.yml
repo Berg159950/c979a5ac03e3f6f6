@@ -92,8 +92,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/bun-cache
-          key: buncache-win-${{ needs.check-version.outputs.version }}-${{ github.run_id }}
+          key: buncache-win-${{ needs.check-version.outputs.version }}-${{ hashFiles('.github/workflows/build-bun-win.yml') }}
           restore-keys: |
+            buncache-win-${{ needs.check-version.outputs.version }}-${{ hashFiles('.github/workflows/build-bun-win.yml') }}
             buncache-win-${{ needs.check-version.outputs.version }}-
 
       - name: Setup MSVC env
@@ -241,8 +242,10 @@ jobs:
         run: |
           cd "$BUN_SRC"
           sed -i 's/-march=nehalem/-march=penryn/g' scripts/build/flags.ts
-          perl -0pi -e 's/export const globalFlags: Flag\[\] = \[/export const globalFlags: Flag[] = [\n  {\n    flag: ["-mno-sse4.2", "-mno-popcnt", "-DSIMDUTF_IMPLEMENTATION_ICELAKE=0", "-DSIMDUTF_IMPLEMENTATION_HASWELL=0"],\n    when: c => c.x64,\n    desc: "Penryn baseline: no SSE4.2\/POPCNT",\n  },/' scripts/build/flags.ts
+          perl -0pi -e 's/export const globalFlags: Flag\[\] = \[/export const globalFlags: Flag[] = [\n  {\n    flag: ["-mno-sse4.2", "-mno-popcnt", "-mno-avx", "-mno-avx2", "-mno-avx512f", "-mno-avx512bw", "-mno-avx512dq", "-mno-avx512vl", "-mno-avx512vbmi", "-mno-avx512vbmi2", "-mno-avx512vpopcntdq", "-mno-bmi", "-mno-bmi2", "-mno-fma", "-DSIMDUTF_IMPLEMENTATION_ICELAKE=0", "-DSIMDUTF_IMPLEMENTATION_HASWELL=0", "-DHWY_DISABLED_TARGETS=3032"],\n    when: c => c.x64,\n    desc: "Penryn baseline: no SSE4.2\/POPCNT",\n  },/' scripts/build/flags.ts
           grep -q 'mno-sse4.2' scripts/build/flags.ts || { echo "ERROR: globalFlags patch failed"; exit 1; }
+          perl -0pi -e 's/export const linkerFlags: Flag\[\] = \[/export const linkerFlags: Flag[] = [\n  {\n    flag: ["-Wl,--save-temps", "-Wl,-mllvm,-mcpu=penryn", "-Wl,-mllvm,-force-vector-width=1", "-Wl,-mllvm,-mattr=-avx512vpopcntdq", "-Wl,-mllvm,-mattr=-avx512vbmi2", "-Wl,-mllvm,-mattr=-avx512vbmi", "-Wl,-mllvm,-mattr=-avx512bw", "-Wl,-mllvm,-mattr=-avx512cd", "-Wl,-mllvm,-mattr=-avx512dq", "-Wl,-mllvm,-mattr=-avx512vl", "-Wl,-mllvm,-mattr=-avx512f", "-Wl,-mllvm,-mattr=-avx2", "-Wl,-mllvm,-mattr=-avx", "-Wl,-mllvm,-mattr=-bmi", "-Wl,-mllvm,-mattr=-bmi2", "-Wl,-mllvm,-mattr=-fma", "-Wl,-mllvm,-mattr=-f16c", "-Wl,-mllvm,-mattr=-popcnt", "-Wl,-mllvm,-mattr=-sse4.2"],\n    when: c => c.linux && c.x64,\n    desc: "Penryn LTO: force penryn target at link-time codegen",\n  },/' scripts/build/flags.ts
+          grep -q 'Penryn LTO' scripts/build/flags.ts || { echo "ERROR: linkerFlags patch failed"; exit 1; }
           { grep -rl "HWY_DISABLED_TARGETS" scripts/ || true; } | while read f; do
             perl -pi -e 's/HWY_DISABLED_TARGETS=[^"'"'"'\s,\]]+/HWY_DISABLED_TARGETS=3032/g' "$f"
             perl -pi -e 's/HWY_ALL_SVE-HWY_SVE2_128/3032/g' "$f"
@@ -250,6 +253,11 @@ jobs:
           if ! grep -rq "HWY_DISABLED_TARGETS=3032" scripts/; then
             perl -pi -e 's/"-mno-popcnt"/"-mno-popcnt", "-DHWY_DISABLED_TARGETS=3032"/' scripts/build/flags.ts
           fi
+          # highway kernels in src/ may override HWY_DISABLED_TARGETS (e.g. highway_zstd.cpp keeps AVX3_DL on)
+          grep -rl "HWY_DISABLED_TARGETS" src/ 2>/dev/null | while read f; do
+            sed -i 's/(HWY_SSE4 | HWY_AVX2 | HWY_AVX3 | (HWY_AVX3_DL - 1))/(HWY_SSE4 | HWY_AVX2 | HWY_AVX3 | HWY_AVX3_DL | HWY_AVX3_ZEN4 | HWY_AVX3_SPR | HWY_AVX10_2)/g' "$f"
+            echo "patched HWY_DISABLED_TARGETS in $f"
+          done
           echo "HWY values in use:"
           grep -rho "HWY_DISABLED_TARGETS=[^\"' ,;]*" scripts/ | sort -u
           sed -i 's/-Ctarget-cpu=nehalem/-Ctarget-cpu=penryn/g' scripts/build/rust.ts
@@ -260,21 +268,22 @@ jobs:
           find . -name "CMakeLists.txt" -exec sed -i 's/-march=nehalem/-march=penryn/g' {} +
           find . -name "CMakeLists.txt" -exec sed -i 's/target-cpu=nehalem/target-cpu=penryn/g' {} +
           # zlib-ng: upstream refactored scripts/build/deps/zlib.ts into a
-          # SimdKernel table (X86_SSE2 ... X86_VPCLMULQDQ_CRC), so the old
-          # line-number splice(78,22) corrupts the file (it now cuts inside
-          # `export const zlib`). Filter by content instead: keep only
-          # kernels at/below Penryn (SSE4.1; no SSE4.2/PCLMUL/AVX*). New
-          # upstream AVX entries are excluded automatically (allowlist).
-          perl -0pi -e 's/kernels = X86;/kernels = X86.filter(k => ["X86_SSE2", "X86_SSSE3", "X86_SSE41"].includes(k.define));/' scripts/build/deps/zlib.ts
-          grep -q 'X86\.filter' scripts/build/deps/zlib.ts || { echo "ERROR: zlib Penryn filter patch failed"; exit 1; }
-          for d in X86_SSE2 X86_SSSE3 X86_SSE41; do
-            grep -q "define: \"$d\"" scripts/build/deps/zlib.ts || { echo "ERROR: zlib kernel $d missing upstream, allowlist stale"; exit 1; }
-          done
-          bun -e "const t = new Bun.Transpiler({loader:'ts'}); const src = await Bun.file('scripts/build/deps/zlib.ts').text(); t.transformSync(src); console.log('zlib.ts parses OK')"
-          { grep -rl --include="*.ts" "nehalem" scripts/ test/ || true; } | while read f; do
+          # SimdKernel table (X86_SSE2 ... X86_VPCLMULQDQ_CRC). In Bun 1.5.0+
+          # the file was removed from scripts/build/deps/, so skip when absent.
+          if [ -f scripts/build/deps/zlib.ts ]; then
+            perl -0pi -e 's/kernels = X86;/kernels = X86.filter(k => ["X86_SSE2", "X86_SSSE3", "X86_SSE41"].includes(k.define));/' scripts/build/deps/zlib.ts
+            grep -q 'X86\.filter' scripts/build/deps/zlib.ts || { echo "ERROR: zlib Penryn filter patch failed"; exit 1; }
+            for d in X86_SSE2 X86_SSSE3 X86_SSE41; do
+              grep -q "define: \"$d\"" scripts/build/deps/zlib.ts || { echo "ERROR: zlib kernel $d missing upstream, allowlist stale"; exit 1; }
+            done
+            bun -e "const t = new Bun.Transpiler({loader:'ts'}); const src = await Bun.file('scripts/build/deps/zlib.ts').text(); t.transformSync(src); console.log('zlib.ts parses OK')"
+          else
+            echo "zlib.ts not present in this Bun version, skipping zlib-ng Penryn filter"
+          fi
+          { grep -rl --include="*.ts" "nehalem" scripts/ test/ bench/ || true; } | while read f; do
             sed -i 's/\bnehalem\b/penryn/g; s/\bNehalem\b/Penryn/g; s/\bNEHALEM\b/PENRYN/g' "$f"
           done
-          grep -rn --include="CMakeLists.txt" --include="*.ts" --include="*.rs" --exclude-dir=test --exclude-dir=.git "march=nehalem\|target-cpu=nehalem" . && { echo "ERROR: Nehalem still present!"; exit 1; } || echo "All Nehalem references patched successfully"
+          grep -rn --include="CMakeLists.txt" --include="*.ts" --include="*.rs" --exclude-dir=test --exclude-dir=.git --exclude-dir=bench "march=nehalem\|target-cpu=nehalem" . && { echo "ERROR: Nehalem still present!"; exit 1; } || echo "All Nehalem references patched successfully"
           # jsc link: lld-link 23 reports the weak WTFTimer/Bun shims
           # (wtf/bun/RunLoopBun.cpp) as duplicate symbols when linking
           # jsc.exe from ThinLTO bitcode. Upstream removed the strong
@@ -330,6 +339,35 @@ jobs:
         with:
           path: ${{ runner.temp }}/bun-src
           key: src-bun-win-${{ needs.check-version.outputs.version }}
+
+      - name: Patch POPCNT in source
+        if: steps.restore.outputs.found_artifact != 'true'
+        run: |
+          cd "$BUN_SRC"
+          # Replace explicit POPCNT intrinsics with generic builtin (compiler uses software with -mno-popcnt)
+          grep -rl "__builtin_ia32_popcnt" . --include="*.c" --include="*.cc" --include="*.cpp" --include="*.h" --include="*.zig" --include="*.rs" 2>/dev/null | while read f; do
+            sed -i 's/__builtin_ia32_popcnt/__builtin_popcountll/g' "$f"
+            echo "Patched __builtin_ia32_popcnt in $f"
+          done
+          # Replace inline assembly POPCNT with ud2 (covers popcnt/popcntq/popcntl/popcntw)
+          grep -rlE 'asm[[:space:]]*\((.*)"popcnt' . --include="*.c" --include="*.cc" --include="*.cpp" --include="*.h" --include="*.S" --include="*.s" --include="*.zig" --include="*.rs" 2>/dev/null | while read f; do
+            sed -i -E 's/asm([[:space:]]*\([[:space:]]*")popcnt[qlwbd]?/asm\1ud2/g' "$f"
+            echo "Patched inline asm popcnt in $f"
+          done
+          # LowLevelInterpreterAOT.asm: countBits uses popcntq on X86_64; use software fallback
+          # Must run before generic asm patch (offlineasm syntax breaks on "ud2 value, value").
+          aot_asm="vendor/WebKit/Source/JavaScriptCore/llint/LowLevelInterpreterAOT.asm"
+          if [ -f "$aot_asm" ] && grep -q "popcntq value, value" "$aot_asm"; then
+            sed -i 's/popcntq value, value/move value, scratch\n        urshiftq 1, scratch\n        move 0x5555555555555555, mask\n        andq mask, scratch\n        subq scratch, value\n        move value, scratch\n        urshiftq 2, scratch\n        move 0x3333333333333333, mask\n        andq mask, scratch\n        andq mask, value\n        addq scratch, value\n        move value, scratch\n        urshiftq 4, scratch\n        addq scratch, value\n        move 0x0f0f0f0f0f0f0f0f, mask\n        andq mask, value\n        move 0x0101010101010101, mask\n        mulq mask, value\n        urshiftq 56, value/' "$aot_asm"
+            echo "Patched AOT countBits in $aot_asm"
+          fi
+          # Patch standalone assembly files with popcnt mnemonic (including vpopcntq/d)
+          grep -rlE '\b(v?popcnt[qlwbd]?)\b' . --include="*.S" --include="*.s" --include="*.asm" 2>/dev/null | while read f; do
+            sed -i -E 's/\bv?popcnt[qlwbd]?\b/ud2/g' "$f"
+            echo "Patched standalone asm popcnt in $f"
+          done
+          echo "=== Remaining POPCNT references in source ==="
+          grep -rn "popcnt" . --include="*.c" --include="*.cc" --include="*.cpp" --include="*.h" --include="*.zig" --include="*.rs" --include="*.S" --include="*.s" --include="*.asm" 2>/dev/null | head -30 || true
 
       - name: Patch WebKit ps1 tar calls
         if: steps.restore.outputs.found_artifact != 'true'
@@ -436,17 +474,70 @@ jobs:
             perl -pi -e 's/\r\n?/\n/g' "$f"
             perl -0pi -e 's/(#ifndef SIMDUTF_IMPLEMENTATION_ICELAKE\n)(?:.*\n)*?(#endif)/$1  #define SIMDUTF_IMPLEMENTATION_ICELAKE 0\n$2/' "$f"
             sed -i 's/#define SIMDUTF_IMPLEMENTATION_HASWELL (SIMDUTF_IS_X86_64)/#define SIMDUTF_IMPLEMENTATION_HASWELL 0/' "$f"
+            # Hard-disable: force all icelake/haswell guarded blocks off regardless of macro state
+            sed -i 's/^\([[:space:]]*\)#if SIMDUTF_IMPLEMENTATION_ICELAKE$/\1#if 0 \/* penryn: icelake disabled *\//' "$f"
+            sed -i 's/^\([[:space:]]*\)#if SIMDUTF_IMPLEMENTATION_HASWELL$/\1#if 0 \/* penryn: haswell disabled *\//' "$f"
             sed -i 's/#define SIMDUTF_TARGET_WESTMERE SIMDUTF_TARGET_REGION("sse4.2,popcnt")/#define SIMDUTF_TARGET_WESTMERE SIMDUTF_TARGET_REGION("sse4.1")/' "$f"
             sed -i 's/\b_popcnt64\b/__builtin_popcountll/g; s/\b__popcnt64\b/__builtin_popcountll/g; s/\b_popcnt32\b/__builtin_popcount/g; s/\b__popcnt\b/__builtin_popcount/g; s/\b_mm_popcnt_u64\b/__builtin_popcountll/g; s/\b_mm_popcnt_u32\b/__builtin_popcount/g' "$f"
             echo "simdutf patched: $f"
           done
+          # Force-disable in the compilation unit too (belt-and-suspenders)
+          simdutf_cpp="vendor/WebKit/Source/WTF/wtf/SIMDUTF.cpp"
+          if [ -f "$simdutf_cpp" ] && ! grep -q "penryn: icelake disabled" "$simdutf_cpp"; then
+            sed -i 's|#include "simdutf/simdutf_impl.cpp.h"|#ifndef SIMDUTF_IMPLEMENTATION_ICELAKE\n#define SIMDUTF_IMPLEMENTATION_ICELAKE 0\n#endif\n#ifndef SIMDUTF_IMPLEMENTATION_HASWELL\n#define SIMDUTF_IMPLEMENTATION_HASWELL 0\n#endif\n/* penryn: icelake/haswell disabled */\n#include "simdutf/simdutf_impl.cpp.h"|' "$simdutf_cpp"
+            echo "simdutf: forced ICELAKE/HASWELL off in SIMDUTF.cpp"
+          fi
+          # Defensive: disable icelake/haswell in ALL simdutf_impl.cpp.h copies in the tree
+          find . -name 'simdutf_impl.cpp.h' 2>/dev/null | while read -r sf; do
+            sed -i 's/^\([[:space:]]*\)#if SIMDUTF_IMPLEMENTATION_ICELAKE$/\1#if 0 \/* penryn: icelake disabled *\//' "$sf"
+            sed -i 's/^\([[:space:]]*\)#if SIMDUTF_IMPLEMENTATION_HASWELL$/\1#if 0 \/* penryn: haswell disabled *\//' "$sf"
+            sed -i 's/_mm512_/_mm512_PENRYN_DISABLED_/g' "$sf"
+          done
+          echo "=== DEBUG simdutf ==="
+          for f in $FILES; do
+            echo "file: $f"
+            echo "  icelake_#if0: $(grep -c 'penryn: icelake disabled' "$f" || true)"
+            echo "  haswell_#if0: $(grep -c 'penryn: haswell disabled' "$f" || true)"
+            echo "  _mm512_ refs: $(grep -c '_mm512_' "$f" || true)"
+            echo "  active icelake guards: $(grep -cE '^[[:space:]]*#if SIMDUTF_IMPLEMENTATION_ICELAKE$' "$f" || true)"
+            echo "  active haswell guards: $(grep -cE '^[[:space:]]*#if SIMDUTF_IMPLEMENTATION_HASWELL$' "$f" || true)"
+          done
+          # Nuclear diagnostic: if any _mm512_ is actually compiled, build will fail (proves active code)
+          for f in $FILES; do sed -i 's/_mm512_/_mm512_PENRYN_DISABLED_/g' "$f"; done
+          echo "simdutf: nuked _mm512_ identifiers in impl files"
           { grep -rhn "define SIMDUTF_IMPLEMENTATION_\(HASWELL\|ICELAKE\)" "$WD" 2>/dev/null || true; } | grep -v " 0$" && { echo "ERROR: haswell/icelake still enabled!"; exit 1; } || echo "simdutf: haswell/icelake disabled OK"
           grep -rn "_popcnt64\|_popcnt32\|__popcnt64\|__popcnt\b\|_mm_popcnt_u64\|_mm_popcnt_u32" "$WD" 2>/dev/null && { echo "ERROR: POPCNT intrinsics still present in simdutf!"; exit 1; } || echo "simdutf: POPCNT intrinsics removed OK"
+
+      - name: Patch __builtin_popcount/std::popcount to software (no POPCNT)
+        if: steps.restore.outputs.found_artifact != 'true'
+        run: |
+          cd "$BUN_SRC"
+          POPCOUNT_FILES=$(grep -rl "__builtin_popcount\|std::popcount" src/ 2>/dev/null || true)
+          if [ -n "$POPCOUNT_FILES" ]; then
+            printf '%s\n' '#ifndef POPCNT_SW_H' '#define POPCNT_SW_H' 'static inline constexpr int sw_popcount_u32(uint32_t x) {' '    x = x - ((x >> 1) & 0x55555555u);' '    x = (x & 0x33333333u) + ((x >> 2) & 0x33333333u);' '    return (((x + (x >> 4)) & 0x0F0F0F0Fu) * 0x01010101u) >> 24;' '}' 'static inline constexpr int sw_popcount_u64(uint64_t x) {' '    x = x - ((x >> 1) & 0x5555555555555555ULL);' '    x = (x & 0x3333333333333333ULL) + ((x >> 2) & 0x3333333333333333ULL);' '    return (((x + (x >> 4)) & 0x0F0F0F0F0F0F0F0FULL) * 0x0101010101010101ULL) >> 56;' '}' '#endif // POPCNT_SW_H' > /tmp/popcount_sw.h
+            for f in $POPCOUNT_FILES; do
+              sed -i 's/__builtin_popcount(/sw_popcount_u32(/g' "$f"
+              sed -i 's/__builtin_popcountll(/sw_popcount_u64(/g' "$f"
+              sed -i 's/std::popcount(/sw_popcount_u32(/g' "$f"
+              perl -0pi -e 's/((?:\n#include[^\n]*)+\n)(\s*\n)/$1#include "popcount_sw.h"\n$2/' "$f"
+              cp /tmp/popcount_sw.h "$(dirname "$f")/popcount_sw.h"
+              echo "Patched popcount in $f"
+            done
+          fi
+          # Patch Rust inline asm popcnt in literals.rs
+          if [ -f src/highway/unzstd/literals.rs ]; then
+            perl -0pi -e 's/"popcnt \{dropped:e\}, \{dropped:e\}",/"mov {temp:e}, {dropped:e}",\n                        "shr {temp:e}, 1",\n                        "and {temp:e}, 0x5555",\n                        "sub {dropped:e}, {temp:e}",\n                        "mov {temp:e}, {dropped:e}",\n                        "shr {temp:e}, 2",\n                        "and {temp:e}, 0x3333",\n                        "and {dropped:e}, 0x3333",\n                        "add {dropped:e}, {temp:e}",\n                        "mov {temp:e}, {dropped:e}",\n                        "shr {temp:e}, 4",\n                        "add {temp:e}, {dropped:e}",\n                        "and {dropped:e}, 0x0F",/' src/highway/unzstd/literals.rs
+            perl -0pi -e 's/dropped = out\(reg\) dropped,/dropped = out(reg) dropped,\n                        temp = out(reg) _,/' src/highway/unzstd/literals.rs
+            echo "Patched popcnt in Rust asm (literals.rs)"
+          fi
+          grep -rnE "__builtin_popcount\(|__builtin_popcountll\(|std::popcount\(" src/ 2>/dev/null && { echo "ERROR: popcount intrinsics still present!"; exit 1; } || echo "All popcount intrinsics replaced with software"
+          grep -n "popcnt \{dropped:e\}, \{dropped:e\}" src/highway/unzstd/literals.rs 2>/dev/null && { echo "ERROR: popcnt in Rust asm still present!"; exit 1; } || echo "Rust asm popcnt replaced with software"
 
       - name: Build Bun (with local WebKit)
         if: steps.restore.outputs.found_artifact != 'true'
         run: |
           cd "$BUN_SRC"
+          export RUSTFLAGS="-C target-feature=-popcnt,-avx,-avx2"
           bun run build:release --webkit=local --cacheDir="$RUNNER_TEMP/bun-cache" 2>&1
 
       - name: Save Bun build cache
@@ -455,7 +546,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/bun-cache
-          key: buncache-win-${{ needs.check-version.outputs.version }}-${{ github.run_id }}
+          key: buncache-win-${{ needs.check-version.outputs.version }}-${{ hashFiles('.github/workflows/build-bun-win.yml') }}
 
       - name: Attribute POPCNT to objects
         if: steps.restore.outputs.found_artifact != 'true'
