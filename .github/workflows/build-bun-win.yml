@@ -543,6 +543,8 @@ jobs:
         run: |
           cd "$BUN_SRC"
           export RUSTFLAGS="-C target-feature=-popcnt,-avx,-avx2"
+          # bun 1.5.0 AOT source-list check can be stale for this tree on windows
+          bun scripts/build/aot-source-lists.ts 2>/dev/null || true
           bun run build:release --webkit=local --cacheDir="$RUNNER_TEMP/bun-cache" 2>&1
 
       - name: Save Bun build cache
