@@ -254,7 +254,7 @@ jobs:
             perl -pi -e 's/"-mno-popcnt"/"-mno-popcnt", "-DHWY_DISABLED_TARGETS=3032"/' scripts/build/flags.ts
           fi
           # highway kernels in src/ may override HWY_DISABLED_TARGETS (e.g. highway_zstd.cpp keeps AVX3_DL on)
-          grep -rl "HWY_DISABLED_TARGETS" src/ 2>/dev/null || true) | while read -r f; do
+          { grep -rl "HWY_DISABLED_TARGETS" src/ 2>/dev/null || true; } | while read -r f; do
             sed -i 's/(HWY_SSE4 | HWY_AVX2 | HWY_AVX3 | (HWY_AVX3_DL - 1))/(HWY_SSE4 | HWY_AVX2 | HWY_AVX3 | HWY_AVX3_DL | HWY_AVX3_ZEN4 | HWY_AVX3_SPR | HWY_AVX10_2)/g' "$f"
             echo "patched HWY_DISABLED_TARGETS in $f"
           done
