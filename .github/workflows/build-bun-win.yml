@@ -246,7 +246,7 @@ jobs:
           sed -i 's/-march=nehalem/-march=penryn/g' scripts/build/flags.ts
           perl -0pi -e 's/export const globalFlags: Flag\[\] = \[/export const globalFlags: Flag[] = [\n  {\n    flag: ["-mno-sse4.2", "-mno-popcnt", "-mno-avx", "-mno-avx2", "-mno-avx512f", "-mno-avx512bw", "-mno-avx512dq", "-mno-avx512vl", "-mno-avx512vbmi", "-mno-avx512vbmi2", "-mno-avx512vpopcntdq", "-mno-bmi", "-mno-bmi2", "-mno-fma", "-DSIMDUTF_IMPLEMENTATION_ICELAKE=0", "-DSIMDUTF_IMPLEMENTATION_HASWELL=0", "-DHWY_DISABLED_TARGETS=3032"],\n    when: c => c.x64,\n    desc: "Penryn baseline: no SSE4.2\/POPCNT",\n  },/' scripts/build/flags.ts
           grep -q 'mno-sse4.2' scripts/build/flags.ts || { echo "ERROR: globalFlags patch failed"; exit 1; }
-          perl -0pi -e 's/export const linkerFlags: Flag\[\] = \[/export const linkerFlags: Flag[] = [\n  {\n    flag: ["-Wl,--save-temps", "-Wl,-mllvm,-mcpu=penryn", "-Wl,-mllvm,-force-vector-width=1", "-Wl,-mllvm,-mattr=-avx512vpopcntdq", "-Wl,-mllvm,-mattr=-avx512vbmi2", "-Wl,-mllvm,-mattr=-avx512vbmi", "-Wl,-mllvm,-mattr=-avx512bw", "-Wl,-mllvm,-mattr=-avx512cd", "-Wl,-mllvm,-mattr=-avx512dq", "-Wl,-mllvm,-mattr=-avx512vl", "-Wl,-mllvm,-mattr=-avx512f", "-Wl,-mllvm,-mattr=-avx2", "-Wl,-mllvm,-mattr=-avx", "-Wl,-mllvm,-mattr=-bmi", "-Wl,-mllvm,-mattr=-bmi2", "-Wl,-mllvm,-mattr=-fma", "-Wl,-mllvm,-mattr=-f16c", "-Wl,-mllvm,-mattr=-popcnt", "-Wl,-mllvm,-mattr=-sse4.2"],\n    when: c => c.x64,\n    desc: "Penryn LTO: force penryn target at link-time codegen",\n  },/' scripts/build/flags.ts
+          perl -0pi -e 's/export const linkerFlags: Flag\[\] = \[/export const linkerFlags: Flag[] = [\n  {\n    flag: ["-Wl,--save-temps", "-mllvm:-mcpu=penryn", "-mllvm:-force-vector-width=1", "-mllvm:-mattr=-avx512vpopcntdq", "-mllvm:-mattr=-avx512vbmi2", "-mllvm:-mattr=-avx512vbmi", "-mllvm:-mattr=-avx512bw", "-mllvm:-mattr=-avx512cd", "-mllvm:-mattr=-avx512dq", "-mllvm:-mattr=-avx512vl", "-mllvm:-mattr=-avx512f", "-mllvm:-mattr=-avx2", "-mllvm:-mattr=-avx", "-mllvm:-mattr=-bmi", "-mllvm:-mattr=-bmi2", "-mllvm:-mattr=-fma", "-mllvm:-mattr=-f16c", "-mllvm:-mattr=-popcnt", "-mllvm:-mattr=-sse4.2"],\n    when: c => c.x64,\n    desc: "Penryn LTO: force penryn target at link-time codegen",\n  },/' scripts/build/flags.ts
           grep -q 'Penryn LTO' scripts/build/flags.ts || echo "WARN: linkerFlags patch not applied"
           { grep -rl "HWY_DISABLED_TARGETS" scripts/ || true; } | while read f; do
             perl -pi -e 's/HWY_DISABLED_TARGETS=[^"'"'"'\s,\]]+/HWY_DISABLED_TARGETS=3032/g' "$f"
@@ -637,11 +637,11 @@ jobs:
             echo "$pat: $(grep -c "\b$pat" "$RUNNER_TEMP/disasm.txt" || true)"
           done
           echo "=== popcnt by symbol (top 30) ==="
-          grep -nE '\bpopcnt\b' "$RUNNER_TEMP/disasm.txt" | head -5 || true
-          awk '/^0*[0-9a-f]+ </{sym=$0} /\bpopcnt\b/{count[sym]++} END{for (s in count) print count[s], s}' "$RUNNER_TEMP/disasm.txt" | sort -rn | head -30 || true
-          if grep -qE '\bpopcnt\b' "$RUNNER_TEMP/disasm.txt"; then
+          grep -nE '\bpopcnt[qlwbd]?\b' "$RUNNER_TEMP/disasm.txt" | head -5 || true
+          awk '/^0*[0-9a-f]+ </{sym=$0} /\bpopcnt[qlwbd]?\b/{count[sym]++} END{for (s in count) print count[s], s}' "$RUNNER_TEMP/disasm.txt" | sort -rn | head -30 || true
+          if grep -qE '\bpopcnt[qlwbd]?\b' "$RUNNER_TEMP/disasm.txt"; then
             echo "ERROR: POPCNT instructions still present in binary!"
-            grep -nE '\bpopcnt\b' "$RUNNER_TEMP/disasm.txt" | head -20
+            grep -nE '\bpopcnt[qlwbd]?\b' "$RUNNER_TEMP/disasm.txt" | head -20
             exit 1
           fi
           echo "OK: zero POPCNT instructions"
