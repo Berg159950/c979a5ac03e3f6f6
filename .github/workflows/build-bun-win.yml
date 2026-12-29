@@ -550,7 +550,16 @@ jobs:
           WORK="${RUNNER_TEMP:-/tmp}/stl_patch"
           mkdir -p "$WORK"
           # Resolve to a native Windows path (clang-cl.exe is a native process)
-          WORK=$(cd "$WORK" && pwd -W 2>/dev/null || (cygpath -m "$WORK" 2>/dev/null || echo "$WORK"))
+          _resolved=$(cd "$WORK" && pwd -W 2>/dev/null || true)
+          if [ -n "$_resolved" ]; then
+            WORK="$_resolved"
+          else
+            WORK=$(printf '%s' "$WORK" | tr '\\' '/')
+            case "$WORK" in
+              /*) WORK=$(cygpath -m "$WORK" 2>/dev/null || printf '%s' "$WORK") ;;
+            esac
+          fi
+          echo "work dir: $WORK"
           printf '%s\n' \
             '#include <stdint.h>' \
             '#include <stddef.h>' \
