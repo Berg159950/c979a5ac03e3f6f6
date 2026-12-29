@@ -595,11 +595,11 @@ jobs:
           CLANG_CL="/c/llvm/bin/clang-cl.exe"
           [ -x "$CLANG_CL" ] || CLANG_CL=$(command -v clang-cl 2>/dev/null || true)
           [ -n "$CLANG_CL" ] || { echo "ERROR: clang-cl not found"; exit 1; }
-          "$CLANG_CL" -c //O2 //GS- -mno-popcnt -mno-sse4.2 -mno-avx -mno-avx2 -mno-bmi -mno-bmi2 -mno-fma -mno-f16c \
-            -Fo"$WORK/count_trivial.obj" "$WORK/count_trivial.c"
+          MSYS_NO_PATHCONV=1 "$CLANG_CL" -c /O2 /GS- -mno-popcnt -mno-sse4.2 -mno-avx -mno-avx2 -mno-bmi -mno-bmi2 -mno-fma -mno-f16c \
+            "-Fo$WORK/count_trivial.obj" "$WORK/count_trivial.c"
           echo "replacement compiled:"
-          /c/llvm/bin/llvm-nm.exe "$WORK/count_trivial.obj" | grep __std_count_trivial
-          if /c/llvm/bin/llvm-objdump.exe -d "$WORK/count_trivial.obj" | grep -qiE '\bpopcnt[qlwbd]?\b'; then
+          MSYS_NO_PATHCONV=1 /c/llvm/bin/llvm-nm.exe "$WORK/count_trivial.obj" | grep __std_count_trivial
+          if MSYS_NO_PATHCONV=1 /c/llvm/bin/llvm-objdump.exe -d "$WORK/count_trivial.obj" | grep -qiE '\bpopcnt[qlwbd]?\b'; then
             echo "ERROR: replacement contains popcnt"
             exit 1
           fi
@@ -621,15 +621,17 @@ jobs:
           patched=0
           while IFS= read -r lib; do
             [ -f "$lib" ] || continue
-            if ! /c/llvm/bin/llvm-nm.exe "$lib" 2>/dev/null | grep -q "__std_count_trivial_4"; then
+            lib=$(cygpath -m "$lib" 2>/dev/null || printf '%s' "$lib")
+            if ! MSYS_NO_PATHCONV=1 /c/llvm/bin/llvm-nm.exe "$lib" 2>/dev/null | grep -q "__std_count_trivial_4"; then
               continue
             fi
             echo "patching: $lib"
             tmpdir=$(mktemp -d)
+            tmpdir=$(cd "$tmpdir" && pwd -W 2>/dev/null || printf '%s' "$tmpdir" | tr '\\' '/')
             cp "$lib" "$tmpdir/orig.lib"
-            member=$("$AR" t "$tmpdir/orig.lib" 2>/dev/null | grep -i vector_algorithms | head -1 || true)
+            member=$(MSYS_NO_PATHCONV=1 "$AR" t "$tmpdir/orig.lib" 2>/dev/null | grep -i vector_algorithms | head -1 || true)
             if [ -z "$member" ]; then
-              member=$(/c/llvm/bin/llvm-nm.exe "$lib" 2>/dev/null | grep -B30 "__std_count_trivial_4" | grep '\.obj:$' | tail -1 | sed 's/:$//' || true)
+              member=$(MSYS_NO_PATHCONV=1 /c/llvm/bin/llvm-nm.exe "$lib" 2>/dev/null | grep -B30 "__std_count_trivial_4" | grep '\.obj:$' | tail -1 | sed 's/:$//' || true)
             fi
             echo "  member: ${member:-<none>}"
             if [ -z "$member" ]; then
@@ -637,7 +639,7 @@ jobs:
               rm -rf "$tmpdir"
               exit 1
             fi
-            (cd "$tmpdir" && "$AR" x orig.lib "$member")
+            (cd "$tmpdir" && MSYS_NO_PATHCONV=1 "$AR" x orig.lib "$member")
             obj="$tmpdir/$member"
             if [ ! -f "$obj" ]; then
               obj=$(find "$tmpdir" -maxdepth 2 -name "$(basename "$member")" | head -1 || true)
@@ -648,19 +650,20 @@ jobs:
               exit 1
             fi
             stripped="$tmpdir/$(basename "${member%.obj}").stripped.obj"
-            "$OBJCOPY" \
+            MSYS_NO_PATHCONV=1 "$OBJCOPY" \
               --redefine-sym=__std_count_trivial_1=__penryn_disabled_std_count_trivial_1 \
               --redefine-sym=__std_count_trivial_2=__penryn_disabled_std_count_trivial_2 \
               --redefine-sym=__std_count_trivial_4=__penryn_disabled_std_count_trivial_4 \
               --redefine-sym=__std_count_trivial_8=__penryn_disabled_std_count_trivial_8 \
               "$obj" "$stripped"
-            if /c/llvm/bin/llvm-nm.exe "$stripped" 2>/dev/null | grep -qE ' (__std_count_trivial_1|__std_count_trivial_2|__std_count_trivial_4|__std_count_trivial_8)$'; then
+            if MSYS_NO_PATHCONV=1 /c/llvm/bin/llvm-nm.exe "$stripped" 2>/dev/null | grep -qE ' (__std_count_trivial_1|__std_count_trivial_2|__std_count_trivial_4|__std_count_trivial_8)$'; then
               echo "  ERROR: patched object still exports original count_trivial symbols"
               rm -rf "$tmpdir"
               exit 1
             fi
             # (llvm-ar d removed the original member; rs inserts and updates the symbol index)
-            "$AR" rs "$tmpdir/orig.lib" "$stripped" "$WORK/count_trivial.obj"
+            MSYS_NO_PATHCONV=1 "$AR" d "$tmpdir/orig.lib" "$member"
+            MSYS_NO_PATHCONV=1 "$AR" rs "$tmpdir/orig.lib" "$stripped" "$WORK/count_trivial.obj"
             cp "$tmpdir/orig.lib" "$lib"
             echo "  patched $lib"
             patched=$((patched+1))
