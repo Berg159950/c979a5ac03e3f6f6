@@ -547,10 +547,10 @@ jobs:
         if: steps.restore.outputs.found_artifact != 'true'
         run: |
           set -euo pipefail
-          WORK_BASE="${RUNNER_TEMP:-/tmp}"
-          WORK_BASE=$(cygpath -m "$WORK_BASE" 2>/dev/null || printf '%s' "$WORK_BASE")
-          WORK="$WORK_BASE/stl_patch"
+          WORK="${RUNNER_TEMP:-/tmp}/stl_patch"
           mkdir -p "$WORK"
+          # Resolve to a native Windows path (clang-cl.exe is a native process)
+          WORK=$(cd "$WORK" && pwd -W 2>/dev/null || (cygpath -m "$WORK" 2>/dev/null || echo "$WORK"))
           printf '%s\n' \
             '#include <stdint.h>' \
             '#include <stddef.h>' \
