@@ -584,7 +584,7 @@ jobs:
           CLANG_CL="/c/llvm/bin/clang-cl.exe"
           [ -x "$CLANG_CL" ] || CLANG_CL=$(command -v clang-cl 2>/dev/null || true)
           [ -n "$CLANG_CL" ] || { echo "ERROR: clang-cl not found"; exit 1; }
-          "$CLANG_CL" -c /O2 /GS- -mno-popcnt -mno-sse4.2 -mno-avx -mno-avx2 -mno-bmi -mno-bmi2 -mno-fma -mno-f16c \
+          "$CLANG_CL" -c //O2 //GS- -mno-popcnt -mno-sse4.2 -mno-avx -mno-avx2 -mno-bmi -mno-bmi2 -mno-fma -mno-f16c \
             -Fo"$WORK/count_trivial.obj" "$WORK/count_trivial.c"
           echo "replacement compiled:"
           /c/llvm/bin/llvm-nm.exe "$WORK/count_trivial.obj" | grep __std_count_trivial
