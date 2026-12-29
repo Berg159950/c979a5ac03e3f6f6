@@ -547,8 +547,9 @@ jobs:
         if: steps.restore.outputs.found_artifact != 'true'
         run: |
           set -euo pipefail
-          WORK=/tmp/stl_patch
+          WORK="${RUNNER_TEMP:-/tmp}/stl_patch"
           mkdir -p "$WORK"
+          WORK=$(cygpath -m "$WORK" 2>/dev/null || echo "$WORK")
           printf '%s\n' \
             '#include <stdint.h>' \
             '#include <stddef.h>' \
