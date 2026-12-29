@@ -543,6 +543,125 @@ jobs:
           grep -rnE "__builtin_popcount\(|__builtin_popcountll\(|std::popcount\(" src/ 2>/dev/null && { echo "ERROR: popcount intrinsics still present!"; exit 1; } || echo "All popcount intrinsics replaced with software"
           grep -n "popcnt \{dropped:e\}, \{dropped:e\}" src/highway/unzstd/literals.rs 2>/dev/null && { echo "ERROR: popcnt in Rust asm still present!"; exit 1; } || echo "Rust asm popcnt replaced with software"
 
+      - name: Patch MSVC STL count_trivial (no POPCNT)
+        if: steps.restore.outputs.found_artifact != 'true'
+        run: |
+          set -euo pipefail
+          WORK=/tmp/stl_patch
+          mkdir -p "$WORK"
+          printf '%s\n' \
+            '#include <stdint.h>' \
+            '#include <stddef.h>' \
+            '__declspec(noalias) size_t __stdcall __std_count_trivial_1(const void* first, const void* last, uint8_t val) {' \
+            '    const uint8_t* p = (const uint8_t*)first;' \
+            '    const uint8_t* e = (const uint8_t*)last;' \
+            '    size_t n = 0;' \
+            '    for (; p < e; ++p) n += (*p == val);' \
+            '    return n;' \
+            '}' \
+            '__declspec(noalias) size_t __stdcall __std_count_trivial_2(const void* first, const void* last, uint16_t val) {' \
+            '    const uint16_t* p = (const uint16_t*)first;' \
+            '    const uint16_t* e = (const uint16_t*)last;' \
+            '    size_t n = 0;' \
+            '    for (; p < e; ++p) n += (*p == val);' \
+            '    return n;' \
+            '}' \
+            '__declspec(noalias) size_t __stdcall __std_count_trivial_4(const void* first, const void* last, uint32_t val) {' \
+            '    const uint32_t* p = (const uint32_t*)first;' \
+            '    const uint32_t* e = (const uint32_t*)last;' \
+            '    size_t n = 0;' \
+            '    for (; p < e; ++p) n += (*p == val);' \
+            '    return n;' \
+            '}' \
+            '__declspec(noalias) size_t __stdcall __std_count_trivial_8(const void* first, const void* last, uint64_t val) {' \
+            '    const uint64_t* p = (const uint64_t*)first;' \
+            '    const uint64_t* e = (const uint64_t*)last;' \
+            '    size_t n = 0;' \
+            '    for (; p < e; ++p) n += (*p == val);' \
+            '    return n;' \
+            '}' > "$WORK/count_trivial.c"
+
+          CLANG_CL="/c/llvm/bin/clang-cl.exe"
+          [ -x "$CLANG_CL" ] || CLANG_CL=$(command -v clang-cl 2>/dev/null || true)
+          [ -n "$CLANG_CL" ] || { echo "ERROR: clang-cl not found"; exit 1; }
+          "$CLANG_CL" -c /O2 /GS- -mno-popcnt -mno-sse4.2 -mno-avx -mno-avx2 -mno-bmi -mno-bmi2 -mno-fma -mno-f16c \
+            -Fo"$WORK/count_trivial.obj" "$WORK/count_trivial.c"
+          echo "replacement compiled:"
+          /c/llvm/bin/llvm-nm.exe "$WORK/count_trivial.obj" | grep __std_count_trivial
+          if /c/llvm/bin/llvm-objdump.exe -d "$WORK/count_trivial.obj" | grep -qiE '\bpopcnt[qlwbd]?\b'; then
+            echo "ERROR: replacement contains popcnt"
+            exit 1
+          fi
+          echo "ok: replacement has no popcnt"
+
+          OBJCOPY="/c/llvm/bin/llvm-objcopy.exe"
+          AR="/c/llvm/bin/llvm-ar.exe"
+          [ -x "$OBJCOPY" ] || { echo "ERROR: llvm-objcopy not found at $OBJCOPY"; exit 1; }
+          [ -x "$AR" ] || { echo "ERROR: llvm-ar not found at $AR"; exit 1; }
+
+          VCTOOLS="${VCToolsInstallDir:-}"
+          if [ -z "$VCTOOLS" ]; then
+            VCTOOLS=$(ls -d /c/Program\ Files/Microsoft\ Visual\ Studio/2022/*/VC/Tools/MSVC/*/ 2>/dev/null | head -1 || true)
+          fi
+          [ -n "$VCTOOLS" ] || { echo "ERROR: VCToolsInstallDir not found"; exit 1; }
+          VCTOOLS_U=$(cygpath -u "$VCTOOLS" 2>/dev/null || echo "$VCTOOLS")
+          echo "VCToolsInstallDir=$VCTOOLS_U"
+
+          patched=0
+          while IFS= read -r lib; do
+            [ -f "$lib" ] || continue
+            if ! /c/llvm/bin/llvm-nm.exe "$lib" 2>/dev/null | grep -q "__std_count_trivial_4"; then
+              continue
+            fi
+            echo "patching: $lib"
+            tmpdir=$(mktemp -d)
+            cp "$lib" "$tmpdir/orig.lib"
+            member=$("$AR" t "$tmpdir/orig.lib" 2>/dev/null | grep -i vector_algorithms | head -1 || true)
+            if [ -z "$member" ]; then
+              member=$(/c/llvm/bin/llvm-nm.exe "$lib" 2>/dev/null | grep -B30 "__std_count_trivial_4" | grep '\.obj:$' | tail -1 | sed 's/:$//' || true)
+            fi
+            echo "  member: ${member:-<none>}"
+            if [ -z "$member" ]; then
+              echo "  ERROR: could not identify member containing __std_count_trivial_4"
+              rm -rf "$tmpdir"
+              exit 1
+            fi
+            (cd "$tmpdir" && "$AR" x orig.lib "$member")
+            obj="$tmpdir/$member"
+            if [ ! -f "$obj" ]; then
+              obj=$(find "$tmpdir" -maxdepth 2 -name "$(basename "$member")" | head -1 || true)
+            fi
+            if [ -z "$obj" ] || [ ! -f "$obj" ]; then
+              echo "  ERROR: failed to extract $member"
+              rm -rf "$tmpdir"
+              exit 1
+            fi
+            stripped="$tmpdir/$(basename "${member%.obj}").stripped.obj"
+            "$OBJCOPY" \
+              --redefine-sym=__std_count_trivial_1=__penryn_disabled_std_count_trivial_1 \
+              --redefine-sym=__std_count_trivial_2=__penryn_disabled_std_count_trivial_2 \
+              --redefine-sym=__std_count_trivial_4=__penryn_disabled_std_count_trivial_4 \
+              --redefine-sym=__std_count_trivial_8=__penryn_disabled_std_count_trivial_8 \
+              "$obj" "$stripped"
+            if /c/llvm/bin/llvm-nm.exe "$stripped" 2>/dev/null | grep -qE ' (__std_count_trivial_1|__std_count_trivial_2|__std_count_trivial_4|__std_count_trivial_8)$'; then
+              echo "  ERROR: patched object still exports original count_trivial symbols"
+              rm -rf "$tmpdir"
+              exit 1
+            fi
+            # (llvm-ar d removed the original member; rs inserts and updates the symbol index)
+            "$AR" rs "$tmpdir/orig.lib" "$stripped" "$WORK/count_trivial.obj"
+            cp "$tmpdir/orig.lib" "$lib"
+            echo "  patched $lib"
+            patched=$((patched+1))
+            rm -rf "$tmpdir"
+          done < <(find "$VCTOOLS_U" -type f \( -name 'libcpmt*.lib' -o -name 'msvcprt*.lib' \) 2>/dev/null | sort -u)
+
+          if [ "$patched" -eq 0 ]; then
+            echo "ERROR: no MSVC STL libs were patched (__std_count_trivial_4 not found)"
+            exit 1
+          fi
+          echo "patched $patched lib(s) successfully"
+
       - name: Build Bun (with local WebKit)
         if: steps.restore.outputs.found_artifact != 'true'
         run: |
